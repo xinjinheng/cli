@@ -81,17 +81,27 @@ endif()
 find_package(Threads REQUIRED)
 
 # Add Library
-add_library(cli INTERFACE)
+add_library(cli STATIC
+    src/extendedcli.cpp
+    src/basicnlpparser.cpp
+    src/rbacpermissionmanager.cpp
+    src/tracemanager.cpp
+    src/sandboxmanager.cpp
+    src/distributedmanager.cpp
+)
 # Add target alias
 add_library(cli::cli ALIAS cli)
 
 target_include_directories(cli
-    INTERFACE
+    PUBLIC
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
 )
 
-target_link_libraries(cli INTERFACE Threads::Threads)
+target_link_libraries(cli PUBLIC Threads::Threads)
+
+# Link zlib for compression
+target_link_libraries(cli PUBLIC zlib)
 if (CLI_UseBoostAsio)
     target_link_libraries(cli INTERFACE Boost::system)
     target_compile_definitions(cli INTERFACE BOOST_ASIO_NO_DEPRECATED=1)
