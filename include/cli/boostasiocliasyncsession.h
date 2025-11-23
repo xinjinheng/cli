@@ -34,7 +34,29 @@
 #include "detail/boostasiolib.h"
 
 
-namespace cli { using BoostAsioCliAsyncSession = detail::GenericCliAsyncSession<detail::BoostAsioLib>; }
+namespace cli {
+class BoostAsioCliAsyncSession : public detail::GenericCliAsyncSession<detail::BoostAsioLib>
+{
+public:
+    using detail::GenericCliAsyncSession<detail::BoostAsioLib>::GenericCliAsyncSession;
+    
+    ~BoostAsioCliAsyncSession() override
+    {
+        if (socket().is_open())
+        {
+            try
+            {
+                socket().shutdown(detail::BoostAsioLib::socket_type::shutdown_both);
+                socket().close();
+            }
+            catch (const std::exception&)
+            {
+                // Ignore exceptions during socket cleanup
+            }
+        }
+    }
+};
+}
 
 #endif // CLI_BOOSTASIOCLIASYNCSESSION_H_
 
