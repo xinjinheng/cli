@@ -60,14 +60,35 @@ protected:
 
     virtual void Read()
     {
+      if (!socket.is_open())
+          return;
+          
       auto self( shared_from_this() );
       socket.async_read_some(asiolib::buffer( data, max_length ),
           [ this, self ]( asiolibec::error_code ec, std::size_t length )
           {
-              if ( !socket.is_open() || ( ec == asiolib::error::eof ) || ( ec == asiolib::error::connection_reset ) )
+              if ( !socket.is_open() )
+                  return;
+              else if ( ec == asiolibec::operation_aborted )
+              {
+                  // Operation was aborted, likely due to shutdown
                   OnDisconnect();
+              }
+              else if ( ec == asiolibec::connection_reset || ec == asiolibec::connection_aborted )
+              {
+                  // Connection was reset or aborted by peer
+                  OnDisconnect();
+              }
+              else if ( ec == asiolib::error::eof )
+              {
+                  // End of file reached
+                  OnDisconnect();
+              }
               else if ( ec )
+              {
+                  // Other network errors
                   OnError();
+              }
               else
               {
                   OnDataReceived( std::string( data, length ));
@@ -78,15 +99,40 @@ protected:
 
     virtual void Send(const std::string& msg)
     {
+        if (!socket.is_open())
+            return;
+            
         asiolibec::error_code ec;
         asiolib::write(socket, asiolib::buffer(msg), ec);
-        if ((ec == asiolib::error::eof) || (ec == asiolib::error::connection_reset))
-            OnDisconnect();
-        else if (ec)
-            OnError();
+        if (ec)
+        {
+            // Handle specific network errors
+            if (ec == asiolibec::operation_aborted)
+            {
+                // Operation was aborted, likely due to shutdown
+                OnDisconnect();
+            }
+            else if (ec == asiolibec::connection_reset || ec == asiolibec::connection_aborted)
+            {
+                // Connection was reset or aborted by peer
+                OnDisconnect();
+            }
+            else if (ec == asiolibec::eof)
+            {
+                // End of file reached
+                OnDisconnect();
+            }
+            else
+            {
+                // Other network errors
+                OnError();
+            }
+        }
     }
 
     virtual std::ostream& OutStream() { return outStream; }
+    
+    bool IsSocketOpen() const { return socket.is_open(); }
 
     virtual void OnConnect() = 0;
     virtual void OnDisconnect() = 0;
@@ -142,7 +188,20 @@ private:
     {
         acceptor.async_accept([this](asiolibec::error_code ec, asiolib::ip::tcp::socket socket)
             {
-                if (!ec) CreateSession(std::move(socket))->Start();
+                if (!ec)
+                {
+                    auto session = CreateSession(std::move(socket));
+                    if (session)
+                        session->Start();
+                }
+                else
+                {
+                    // Handle accept errors
+                    if (ec != asiolibec::error::operation_aborted)
+                    {
+                        std::cerr << "Accept error: " << ec.message() << std::endl;
+                    }
+                }
                 Accept();
             });
     }

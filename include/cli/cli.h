@@ -84,13 +84,15 @@ namespace cli
         std::streamsize xsputn(const char* s, std::streamsize n) override
         {
             for (auto os: ostreams)
-                os->rdbuf()->sputn(s, n);
+                if (os && os->good())
+                    os->rdbuf()->sputn(s, n);
             return n;
         }
         int overflow(int c) override
         {
             for (auto os: ostreams)
-                *os << static_cast<char>(c);
+                if (os && os->good())
+                    *os << static_cast<char>(c);
             return c;
         }            
 
@@ -117,6 +119,48 @@ namespace cli
 
     public:
         ~Cli() = default;
+
+    /**
+     * @brief Network exception handler type
+     */
+    using NetworkExceptionHandler = std::function<void(const std::exception&, const std::string& sessionId, const std::string& clientIp)>;
+
+    /**
+     * @brief Set the network exception handler
+     * 
+     * @param handler The exception handler function
+     */
+    void SetNetworkExceptionHandler(NetworkExceptionHandler handler)
+    {
+        networkExceptionHandler = std::move(handler);
+    }
+
+    /**
+     * @brief Handle network exception
+     * 
+     * @param ex The exception object
+     * @param sessionId The session ID
+     * @param clientIp The client IP address
+     */
+    void HandleNetworkException(const std::exception& ex, const std::string& sessionId, const std::string& clientIp)
+    {
+        if (networkExceptionHandler)
+        {
+            try
+            {
+                networkExceptionHandler(ex, sessionId, clientIp);
+            }
+            catch (const std::exception&)
+            {
+                // Ignore exceptions in exception handler
+            }
+        }
+        else
+        {
+            // Default exception handling
+            std::cerr << "Network exception in session " << sessionId << " (" << clientIp << "): " << ex.what() << std::endl;
+        }
+    }
         // disable value semantics
         Cli(const Cli&) = delete;
         Cli& operator = (const Cli&) = delete;
@@ -183,7 +227,13 @@ namespace cli
          */
         static OutStream& cout()
         {
-            return *CoutPtr();
+            // Thread-local storage to ensure thread safety
+            thread_local static std::unique_ptr<OutStream> tlsCout;
+            if (!tlsCout)
+            {
+                tlsCout = std::make_unique<OutStream>(*CoutPtr());
+            }
+            return *tlsCout;
         }
 
     private:
@@ -242,6 +292,7 @@ namespace cli
         std::function<void(std::ostream&)> exitAction;
         std::function<void(std::ostream&, const std::string& cmd, const std::exception& )> exceptionHandler;
         std::function<void(std::ostream&, const std::string& cmd)> wrongCmdHandler;
+    NetworkExceptionHandler networkExceptionHandler;
     };
 
     // ********************************************************************

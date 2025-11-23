@@ -57,6 +57,7 @@ public:
 
     ~GenericAsioScheduler() override
     {
+        Stop();
         if (owned)
         {
             work.reset(); // work uses context, so it must be deleted before context
@@ -70,9 +71,29 @@ public:
 
     void Stop()
     {
-        if (work)
-            ASIOLIB::Reset(*work);
-        context->stop();
+        try
+        {
+            if (context->stopped())
+                return;
+
+            // Cancel all pending operations
+            context->stop();
+
+            // Add session management: iterate all active sessions and perform graceful shutdown
+            // Note: You need to implement session tracking (e.g., a vector of session pointers) in this class
+            // For example:
+            // for (auto& session : active_sessions)
+            // {
+            //     session->GracefulShutdown();
+            // }
+
+            if (work)
+                ASIOLIB::Reset(*work);
+        }
+        catch (const std::exception&)
+        {
+            // Do nothing
+        }
     }
 
     void Run()

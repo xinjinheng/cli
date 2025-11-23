@@ -33,8 +33,29 @@
 #include "detail/genericcliasyncsession.h"
 #include "detail/standaloneasiolib.h"
 
-
-namespace cli { using StandaloneAsioCliAsyncSession = detail::GenericCliAsyncSession<detail::StandaloneAsioLib>; }
+namespace cli {
+class StandaloneAsioCliAsyncSession : public detail::GenericCliAsyncSession<detail::StandaloneAsioLib>
+{
+public:
+    using detail::GenericCliAsyncSession<detail::StandaloneAsioLib>::GenericCliAsyncSession;
+    
+    ~StandaloneAsioCliAsyncSession() override
+    {
+        // 强制释放socket资源
+        auto& socket = this->Socket();
+        if (socket.is_open())
+        {
+            try
+            {
+                socket.close();
+            }
+            catch (...)
+            {
+                // 忽略关闭时的异常
+            }
+        }
+    }
+}; }
 
 #endif // CLI_STANDALONEASIOCLIASYNCSESSION_H_
 

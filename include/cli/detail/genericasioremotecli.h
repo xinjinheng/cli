@@ -455,7 +455,8 @@ public:
         InputDevice(_scheduler),
         TelnetSession(std::move(_socket)),
         CliSession(_cli, TelnetSession::OutStream(), historySize),
-        poll(*this, *this)
+        poll(*this, *this),
+        heartbeatCount(0)
     {
         ExitAction([this, _exitAction](std::ostream& _out){ _exitAction(_out), Disconnect(); } );
     }
@@ -540,29 +541,49 @@ protected:
         }
     }
 
+    void SendHeartbeat()
+    {
+        std::string heartbeat = "\xFF\xF1"; // IAC NOP
+        this->OutStream() << heartbeat << std::flush;
+        heartbeatCount++;
+    }
+
+    void ResetHeartbeatCount()
+    {
+        heartbeatCount = 0;
+    }
+
 private:
 
     enum class Step { _1, _2, _3, _4, wait_0 };
     Step step = Step::_1;
     CommandProcessor<TelnetScreen> poll;
+    int heartbeatCount;
 };
 
 template <typename ASIOLIB>
 class CliGenericTelnetServer : public Server<ASIOLIB>
 {
 public:
-    CliGenericTelnetServer(Cli& _cli, GenericAsioScheduler<ASIOLIB>& _scheduler, unsigned short port, std::size_t _historySize=100 ) :
+    CliGenericTelnetServer(Cli& _cli, GenericAsioScheduler<ASIOLIB>& _scheduler, unsigned short port, std::size_t _historySize=100, std::chrono::seconds _connectionTimeout=std::chrono::seconds(30)) :
         Server<ASIOLIB>(_scheduler.AsioContext(), port),
         scheduler(_scheduler),
         cli(_cli),
-        historySize(_historySize)
+        historySize(_historySize),
+        connectionTimeout(_connectionTimeout)
     {}
-    CliGenericTelnetServer(Cli& _cli, GenericAsioScheduler<ASIOLIB>& _scheduler, std::string address, unsigned short port, std::size_t _historySize=100 ) :
+    CliGenericTelnetServer(Cli& _cli, GenericAsioScheduler<ASIOLIB>& _scheduler, std::string address, unsigned short port, std::size_t _historySize=100, std::chrono::seconds _connectionTimeout=std::chrono::seconds(30)) :
         Server<ASIOLIB>(_scheduler.AsioContext(), address, port),
         scheduler(_scheduler),
         cli(_cli),
-        historySize(_historySize)
+        historySize(_historySize),
+        connectionTimeout(_connectionTimeout)
     {}
+
+    ~CliGenericTelnetServer() override
+    {
+        Stop();
+    }
 
     void EnterAction(std::function< void(std::ostream&)> action)
     {
@@ -573,16 +594,100 @@ public:
     {
         exitAction = action;
     }
+    
+    void Stop()
+    {
+        std::lock_guard<std::mutex> lock(sessionsMutex);
+        for (auto& session : sessions)
+        {
+            if (session)
+            {
+                try
+                {
+                    session->Disconnect();
+                }
+                catch (const std::exception&)
+                {
+                    // Ignore exceptions during disconnection
+                }
+            }
+        }
+        sessions.clear();
+    }
+    
     std::shared_ptr<Session> CreateSession(asiolib::ip::tcp::socket _socket) override
     {
-        return std::make_shared<CliTelnetSession>(scheduler, std::move(_socket), cli, exitAction, historySize);
+        auto session = std::make_shared<CliTelnetSession>(scheduler, std::move(_socket), cli, [this](std::ostream& out) { 
+            if (exitAction) exitAction(out); 
+            RemoveSession(session); 
+        }, historySize);
+        
+        std::lock_guard<std::mutex> lock(sessionsMutex);
+        sessions.push_back(session);
+        
+        // Setup heartbeat for session
+        auto heartbeatTimer = std::make_shared<typename ASIOLIB::Timer>(scheduler.AsioContext());
+        auto heartbeatCount = std::make_shared<int>(0);
+        
+        auto heartbeatHandler = [this, session, heartbeatTimer, heartbeatCount](const asiolibec::error_code& ec)
+        {
+            if (ec || !session->IsSocketOpen())
+            {
+                RemoveSession(session);
+                return;
+            }
+            
+            if (*heartbeatCount >= 2)
+            {
+                // No response for 2 heartbeats, close session
+                try
+                {
+                    session->Disconnect();
+                }
+                catch (const std::exception&)
+                {
+                    // Ignore exceptions during disconnection
+                }
+                RemoveSession(session);
+                return;
+            }
+            
+            // Send heartbeat (IAC NOP)
+            std::string heartbeat = "\xFF\xF1"; // IAC NOP
+            session->OutStream() << heartbeat << std::flush;
+            (*heartbeatCount)++;
+            
+            // Reschedule heartbeat
+            heartbeatTimer->expires_after(std::chrono::seconds(30));
+            heartbeatTimer->async_wait(heartbeatHandler);
+        };
+        
+        // Start heartbeat
+        heartbeatTimer->expires_after(std::chrono::seconds(30));
+        heartbeatTimer->async_wait(heartbeatHandler);
+        
+        return session;
     }
+    
 private:
+    void RemoveSession(const std::shared_ptr<Session>& session)
+    {
+        std::lock_guard<std::mutex> lock(sessionsMutex);
+        auto it = std::find(sessions.begin(), sessions.end(), session);
+        if (it != sessions.end())
+        {
+            sessions.erase(it);
+        }
+    }
+    
     Scheduler& scheduler;
     Cli& cli;
     std::function< void(std::ostream&)> enterAction;
     std::function< void(std::ostream&)> exitAction;
     std::size_t historySize;
+    std::chrono::seconds connectionTimeout;
+    std::vector<std::shared_ptr<Session>> sessions;
+    std::mutex sessionsMutex;
 };
 
 

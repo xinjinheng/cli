@@ -49,6 +49,9 @@ public:
     }
     void SplitInto(std::vector<std::string>& strs)
     {
+        if (input.empty())
+            return;
+    {
         Reset();
         for (char c: input)
             Eval(c);

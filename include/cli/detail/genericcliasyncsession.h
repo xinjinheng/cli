@@ -45,20 +45,42 @@ class GenericCliAsyncSession : public CliSession
 public:
     GenericCliAsyncSession(GenericAsioScheduler<ASIOLIB>& _scheduler, Cli& _cli) :
         CliSession(_cli, std::cout, 1),
-        input(_scheduler.AsioContext(), ::dup(STDIN_FILENO))
+        input(_scheduler.AsioContext(), ::dup(STDIN_FILENO)),
+        scheduler(_scheduler),
+        timeoutTimer(_scheduler.AsioContext())
     {
         Read();
     }
     ~GenericCliAsyncSession() noexcept override
     {
-        try { input.close(); } catch (const std::exception&) { /* do nothing */ }
+        try 
+        {
+            input.close();
+            timeoutTimer.cancel();
+        } 
+        catch (const std::exception&) { /* do nothing */ }
     }
 
 private:
 
     void Read()
     {
+        if (!input.is_open())
+            return;
+            
         Prompt();
+        
+        // Setup timeout for read operation
+        timeoutTimer.expires_after(std::chrono::seconds(30));
+        timeoutTimer.async_wait([this](const asiolibec::error_code& ec)
+            {
+                if (!ec && input.is_open())
+                {
+                    // Timeout occurred
+                    input.close();
+                }
+            });
+            
         // Read a line of input entered by the user.
         asiolib::async_read_until(
             input,
@@ -72,6 +94,12 @@ private:
 
     void NewLine(const asiolibec::error_code& error, std::size_t length )
     {
+        // Cancel timeout timer
+        timeoutTimer.cancel();
+        
+        if ( !input.is_open() )
+            return;
+            
         if ( !error || error == asiolib::error::not_found )
         {
             auto bufs = inputBuffer.data();
@@ -91,6 +119,8 @@ private:
 
     asiolib::streambuf inputBuffer;
     asiolib::posix::stream_descriptor input;
+    GenericAsioScheduler<ASIOLIB>& scheduler;
+    typename ASIOLIB::Timer timeoutTimer;
 };
 
 } // namespace detail

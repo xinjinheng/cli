@@ -56,8 +56,12 @@ public:
                 commands.begin() + static_cast<dt>(commands.size() - maxSize)
             );
         std::ofstream f(fileName, std::ios_base::out);
+        if (f.is_open())
+        {
             for (const auto& line: commands)
-                f << line << '\n';
+                f << line << '
+';
+        }
     }
     std::vector<std::string> Commands() const override
     {
@@ -74,6 +78,10 @@ public:
     void Clear() override
     {
         std::ofstream f(fileName, std::ios_base::out | std::ios_base::trunc);
+        if (f.is_open())
+        {
+            f.close();
+        }
     }
 
 private:
