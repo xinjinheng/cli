@@ -183,7 +183,8 @@ namespace cli
          */
         static OutStream& cout()
         {
-            return *CoutPtr();
+            thread_local std::shared_ptr<OutStream> tlsCout = CoutPtr();
+            return *tlsCout;
         }
 
     private:

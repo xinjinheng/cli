@@ -47,33 +47,57 @@ public:
     }
     void Store(const std::vector<std::string>& cmds) override
     {
-        using dt = std::vector<std::string>::difference_type;
-        auto commands = Commands();
-        commands.insert(commands.end(), cmds.begin(), cmds.end());
-        if (commands.size() > maxSize)
-            commands.erase(
-                commands.begin(), 
-                commands.begin() + static_cast<dt>(commands.size() - maxSize)
-            );
-        std::ofstream f(fileName, std::ios_base::out);
+        try
+        {
+            using dt = std::vector<std::string>::difference_type;
+            auto commands = Commands();
+            commands.insert(commands.end(), cmds.begin(), cmds.end());
+            if (commands.size() > maxSize)
+                commands.erase(
+                    commands.begin(), 
+                    commands.begin() + static_cast<dt>(commands.size() - maxSize)
+                );
+            std::ofstream f(fileName, std::ios_base::out);
+            if (!f.is_open())
+                return;
             for (const auto& line: commands)
-                f << line << '\n';
+                f << line << '
+';
+        }
+        catch(const std::exception&)
+        {
+            // Ignore exceptions during storage
+        }
     }
     std::vector<std::string> Commands() const override
     {
-        std::vector<std::string> commands;
-        std::ifstream in(fileName);
-        if (in)
+        try
         {
-            std::string line;
-            while (std::getline(in, line))
-                commands.push_back(line);
+            std::vector<std::string> commands;
+            std::ifstream in(fileName);
+            if (in)
+            {
+                std::string line;
+                while (std::getline(in, line))
+                    commands.push_back(line);
+            }
+            return commands;
         }
-        return commands;
+        catch(const std::exception&)
+        {
+            return std::vector<std::string>();
+        }
     }
     void Clear() override
     {
-        std::ofstream f(fileName, std::ios_base::out | std::ios_base::trunc);
+        try
+        {
+            std::ofstream f(fileName, std::ios_base::out | std::ios_base::trunc);
+        }
+        catch(const std::exception&)
+        {
+            // Ignore exceptions during clear
+        }
     }
 
 private:
