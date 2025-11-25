@@ -45,14 +45,21 @@ struct WinScreen
     static void Clear(std::ostream& /*out*/)
     {
         HANDLE hStdOut = GetStdHandle(STD_OUTPUT_HANDLE);
+        if (hStdOut == INVALID_HANDLE_VALUE)
+            return;
+
         COORD coord = { 0, 0 };
         DWORD count;
 
         CONSOLE_SCREEN_BUFFER_INFO csbi;
-        GetConsoleScreenBufferInfo(hStdOut, &csbi);
+        if (!GetConsoleScreenBufferInfo(hStdOut, &csbi))
+            return;
 
-        FillConsoleOutputCharacter(hStdOut, ' ', csbi.dwSize.X * csbi.dwSize.Y, coord, &count);
-        SetConsoleCursorPosition(hStdOut, coord);
+        if (!FillConsoleOutputCharacter(hStdOut, ' ', csbi.dwSize.X * csbi.dwSize.Y, coord, &count))
+            return;
+
+        if (!SetConsoleCursorPosition(hStdOut, coord))
+            return;
     }
 };
 

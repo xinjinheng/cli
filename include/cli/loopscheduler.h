@@ -94,7 +94,20 @@ public:
         }
 
         if (task)
-            task();
+        {
+            try
+            {
+                task();
+            }
+            catch(const std::exception&)
+            {
+                // Ignore exceptions from tasks
+            }
+            catch(...)
+            {
+                // Ignore all exceptions from tasks
+            }
+        }
 
         return true;
     }
