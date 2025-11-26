@@ -32,6 +32,9 @@
 
 #include <memory>
 #include <queue>
+#include <chrono>
+#include <mutex>
+#include <vector>
 
 namespace cli
 {
@@ -45,31 +48,63 @@ public:
     virtual void Start()
     {
         OnConnect();
+        StartHeartbeat();
         Read();
     }
 
 protected:
 
-    explicit Session(asiolib::ip::tcp::socket _socket) : socket(std::move(_socket)), outStream( this ) {}
+    explicit Session(asiolib::ip::tcp::socket _socket) : socket(std::move(_socket)), outStream( this ),
+        heartbeat_timer(socket.get_executor(), std::chrono::seconds(10)),
+        heartbeat_timeout(std::chrono::seconds(20)),
+        last_activity_time(std::chrono::steady_clock::now()) {}
 
     virtual void Disconnect()
     {
-        socket.shutdown(asiolib::ip::tcp::socket::shutdown_both);
-        socket.close();
+        asiolibec::error_code ec;
+        heartbeat_timer.cancel(ec);
+        socket.shutdown(asiolib::ip::tcp::socket::shutdown_both, ec);
+        socket.close(ec);
     }
 
     virtual void Read()
     {
       auto self( shared_from_this() );
-      socket.async_read_some(asiolib::buffer( data, max_length ),
-          [ this, self ]( asiolibec::error_code ec, std::size_t length )
+      
+      // Set up read timeout
+      auto read_timer = std::make_shared<asiolib::steady_timer>(socket.get_executor(), std::chrono::seconds(30));
+      read_timer->async_wait([this, self, read_timer](const asiolibec::error_code& ec)
           {
-              if ( !socket.is_open() || ( ec == asiolib::error::eof ) || ( ec == asiolib::error::connection_reset ) )
+              if (!ec)
+              {
+                  // Read timeout occurred
+                  Disconnect();
                   OnDisconnect();
+              }
+          });
+      
+      socket.async_read_some(asiolib::buffer( data, max_length ),
+          [ this, self, read_timer ]( asiolibec::error_code ec, std::size_t length )
+          {
+              // Cancel read timeout timer
+              asiolibec::error_code timer_ec;
+              read_timer->cancel(timer_ec);
+              
+              if ( !socket.is_open() || ( ec == asiolib::error::eof ) || ( ec == asiolib::error::connection_reset ) )
+              {
+                  OnDisconnect();
+              }
               else if ( ec )
-                  OnError();
+              {
+                  if (ec != asiolib::error::operation_aborted)
+                  {
+                      OnError();
+                  }
+              }
               else
               {
+                  // Update last activity time
+                  last_activity_time = std::chrono::steady_clock::now();
                   OnDataReceived( std::string( data, length ));
                   Read();
               }
@@ -81,9 +116,16 @@ protected:
         asiolibec::error_code ec;
         asiolib::write(socket, asiolib::buffer(msg), ec);
         if ((ec == asiolib::error::eof) || (ec == asiolib::error::connection_reset))
+        {
             OnDisconnect();
+        }
         else if (ec)
-            OnError();
+        {
+            if (ec != asiolib::error::operation_aborted)
+            {
+                OnError();
+            }
+        }
     }
 
     virtual std::ostream& OutStream() { return outStream; }
@@ -97,14 +139,61 @@ protected:
 
 private:
 
+    void StartHeartbeat()
+    {
+        auto self( shared_from_this() );
+        heartbeat_timer.async_wait([this, self](const asiolibec::error_code& ec)
+            {
+                if (!ec)
+                {
+                    CheckHeartbeat();
+                }
+            });
+    }
+
+    void CheckHeartbeat()
+    {
+        auto now = std::chrono::steady_clock::now();
+        if (now - last_activity_time > heartbeat_timeout)
+        {
+            // Heartbeat timeout occurred
+            Disconnect();
+            OnDisconnect();
+            return;
+        }
+        
+        // Send heartbeat message
+        SendHeartbeat();
+        
+        // Restart heartbeat timer
+        asiolibec::error_code ec;
+        heartbeat_timer.expires_after(std::chrono::seconds(10), ec);
+        StartHeartbeat();
+    }
+
+    void SendHeartbeat()
+    {
+        // Send a NOP (No Operation) Telnet command as heartbeat
+        static const std::string heartbeat_msg("\xFF\xF1", 2);
+        Send(heartbeat_msg);
+    }
+
     // std::streambuf
     std::streamsize xsputn( const char* s, std::streamsize n ) override
     {
+        if (!socket.is_open())
+        {
+            return n; // Do not write to closed socket
+        }
         Send(Encode(std::string(s, s+n)));
         return n;
     }
     int overflow( int c ) override
     {
+        if (!socket.is_open())
+        {
+            return c; // Do not write to closed socket
+        }
         Send(Encode(std::string(1, static_cast< char >(c))));
         return c;
     }
@@ -113,6 +202,9 @@ private:
     enum { max_length = 1024 };
     char data[ max_length ];
     std::ostream outStream;
+    asiolib::steady_timer heartbeat_timer;
+    std::chrono::seconds heartbeat_timeout;
+    std::chrono::steady_clock::time_point last_activity_time;
 };
 
 
@@ -124,29 +216,87 @@ public:
     Server( const Server& ) = delete;
     Server& operator = ( const Server& ) = delete;
 
-    Server(typename ASIOLIB::ContextType& ios, unsigned short port) :
-        acceptor(ios, asiolib::ip::tcp::endpoint(asiolib::ip::tcp::v4(), port))
+    Server(typename ASIOLIB::ContextType& ios, unsigned short port, std::chrono::seconds connection_timeout = std::chrono::seconds(30)) :
+        acceptor(ios, asiolib::ip::tcp::endpoint(asiolib::ip::tcp::v4(), port)),
+        connection_timeout_(connection_timeout)
     {
         Accept();
     }
-    Server(typename ASIOLIB::ContextType& ios, std::string address, unsigned short port) :
-        acceptor(ios, asiolib::ip::tcp::endpoint(ASIOLIB::IpAddressFromString(address), port))
+    Server(typename ASIOLIB::ContextType& ios, std::string address, unsigned short port, std::chrono::seconds connection_timeout = std::chrono::seconds(30)) :
+        acceptor(ios, asiolib::ip::tcp::endpoint(ASIOLIB::IpAddressFromString(address), port)),
+        connection_timeout_(connection_timeout)
     {
         Accept();
     }
     virtual ~Server() = default;
     // returns shared_ptr instead of unique_ptr because Session needs to use enable_shared_from_this
     virtual std::shared_ptr<Session> CreateSession(asiolib::ip::tcp::socket socket) = 0;
+
+    void Stop()
+    {
+        asiolibec::error_code ec;
+        acceptor.close(ec);
+        
+        std::lock_guard<std::mutex> lock(sessions_mutex_);
+        for (auto& session : sessions_)
+        {
+            session->Disconnect();
+        }
+        sessions_.clear();
+    }
+
+protected:
+    void AddSession(std::shared_ptr<Session> session)
+    {
+        std::lock_guard<std::mutex> lock(sessions_mutex_);
+        sessions_.push_back(session);
+    }
+
+    void RemoveSession(std::shared_ptr<Session> session)
+    {
+        std::lock_guard<std::mutex> lock(sessions_mutex_);
+        auto it = std::find(sessions_.begin(), sessions_.end(), session);
+        if (it != sessions_.end())
+        {
+            sessions_.erase(it);
+        }
+    }
+
 private:
     void Accept()
     {
         acceptor.async_accept([this](asiolibec::error_code ec, asiolib::ip::tcp::socket socket)
             {
-                if (!ec) CreateSession(std::move(socket))->Start();
-                Accept();
+                if (!ec)
+                {
+                    auto session = CreateSession(std::move(socket));
+                    AddSession(session);
+                    
+                    // Set up connection timeout
+                    auto timeout_timer = std::make_shared<asiolib::steady_timer>(socket.get_executor(), connection_timeout_);
+                    timeout_timer->async_wait([this, session, timeout_timer](const asiolibec::error_code& timeout_ec)
+                        {
+                            if (!timeout_ec)
+                            {
+                                // Timeout occurred
+                                session->Disconnect();
+                                RemoveSession(session);
+                            }
+                        });
+                    
+                    session->Start();
+                }
+                if (acceptor.is_open())
+                {
+                    Accept();
+                }
             });
     }
+
     asiolib::ip::tcp::acceptor acceptor;
+    std::chrono::seconds connection_timeout_;
+    std::vector<std::shared_ptr<Session>> sessions_;
+    std::mutex sessions_mutex_;
 };
 
 
