@@ -191,7 +191,7 @@ namespace cli
 
         static std::shared_ptr<OutStream> CoutPtr()
         {
-            static std::shared_ptr<OutStream> s = std::make_shared<OutStream>();
+            thread_local std::shared_ptr<OutStream> s = std::make_shared<OutStream>();
             return s;
         }
 

@@ -50,6 +50,11 @@ public:
     void SplitInto(std::vector<std::string>& strs)
     {
         Reset();
+        if (input.empty())
+        {
+            strs.clear();
+            return;
+        }
         for (char c: input)
             Eval(c);
         RemoveEmptyEntries();
